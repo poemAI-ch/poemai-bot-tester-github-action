@@ -806,6 +806,8 @@ class TestScenarioExecution:
         config = Config(
             api=api_config,
             corpus_key="test_corpus",
+            judge_model="GPT_6_2_ASTRA",
+            judge_reasoning_effort="medium",
             prompt_template="Test: {situation}",
         )
 
@@ -817,6 +819,11 @@ class TestScenarioExecution:
 
         results = run_scenario(scenario, config, ask_mock)
 
+        user_call, judge_call = ask_mock.ask.call_args_list
+        assert user_call.kwargs == {}
+        assert judge_call.kwargs["model"].value == "gpt-6.2-astra"
+        assert judge_call.kwargs["reasoning_effort"] == "medium"
+        assert judge_call.kwargs["max_tokens"] == 8192
         assert len(results) == 1
         result = results[0]
         assert result.test_result.test_passed == BotTestResultStatus.OK

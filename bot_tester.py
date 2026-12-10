@@ -328,6 +328,8 @@ class Config(BaseModel):
     api: ApiConfig
     corpus_key: str
     model: str = "GPT_4_1"
+    judge_model: Optional[str] = None
+    judge_reasoning_effort: Optional[str] = None
     prompt_template: str
     check_template: str = None
     max_turns: int = 20
@@ -683,11 +685,22 @@ def run_scenario(scn, cfg, ask):
 
                 _logger.info("Check-Prompt an LLM:\n%s", check_prompt)
 
+                judge_options = {}
+                if cfg.judge_model:
+                    judge_options["model"] = AskLean.OPENAI_MODEL[cfg.judge_model]
+                if cfg.judge_reasoning_effort is not None:
+                    judge_options["reasoning_effort"] = cfg.judge_reasoning_effort
+                    # Reasoning and the JSON verdict share the completion budget.
+                    judge_options["max_tokens"] = 8192
+
                 # Use JSON mode if configured to ensure reliable parsing
                 if cfg.run_check_with_json_mode:
                     try:
                         response = ask_with_string_prompt(
-                            ask, check_prompt, response_format={"type": "json_object"}
+                            ask,
+                            check_prompt,
+                            response_format={"type": "json_object"},
+                            **judge_options,
                         )
                         # Extract content from AskLean response
                         result = response.choices[0].message.content
@@ -696,14 +709,18 @@ def run_scenario(scn, cfg, ask):
                         _logger.warning(
                             f"Ask class doesn't support JSON mode or response format differs: {e}, falling back to regular mode"
                         )
-                        response = ask_with_string_prompt(ask, check_prompt)
+                        response = ask_with_string_prompt(
+                            ask, check_prompt, **judge_options
+                        )
                         result = (
                             response.choices[0].message.content
                             if hasattr(response, "choices")
                             else str(response)
                         )
                 else:
-                    response = ask_with_string_prompt(ask, check_prompt)
+                    response = ask_with_string_prompt(
+                        ask, check_prompt, **judge_options
+                    )
                     result = (
                         response.choices[0].message.content
                         if hasattr(response, "choices")

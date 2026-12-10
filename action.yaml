@@ -65,7 +65,7 @@ runs:
       run: |
         echo "📦 Installing dependencies..."
         pip install --upgrade pip
-        pip install boto3 pyyaml requests jinja2 pydantic poemai-utils
+        pip install boto3 pyyaml requests jinja2 pydantic poemai-utils==3.4.2
                 
         echo "✅ Dependencies installed successfully"
 

@@ -59,6 +59,18 @@ jobs:
     max-workers: '6'
 ```
 
+### Choosing the transcript judge
+
+Set these optional fields at the top level of the scenario YAML. The simulator uses
+`model` for conversation turns. The judge uses `judge_model` for the final transcript
+check and defaults to `model`. Omitting `judge_reasoning_effort` uses the model default.
+
+```yaml
+model: GPT_4_1
+judge_model: GPT_6_2_ASTRA
+judge_reasoning_effort: medium
+```
+
 ## Inputs
 
 | Input | Required | Default | Description |
