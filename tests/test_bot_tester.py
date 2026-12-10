@@ -1,7 +1,5 @@
 import json
 import logging
-import time
-from pathlib import Path
 from unittest.mock import MagicMock, Mock, mock_open, patch
 
 import pytest
@@ -86,8 +84,14 @@ class TestConfigModels:
             "corpus_key": "test_corpus",
             "model": "GPT_4_1",
             "prompt_template": "Test template",
-            "debug_url_template": "https://debug.example.com/{corpus_key}/{case_manager_id}/{managed_case_id}",
-            "conversation_url_template": "https://chat.example.com/{corpus_key}/{case_manager_id}/{managed_case_id}",
+            "debug_url_template": (
+                "https://debug.example.com/{corpus_key}/"
+                "{case_manager_id}/{managed_case_id}"
+            ),
+            "conversation_url_template": (
+                "https://chat.example.com/{corpus_key}/"
+                "{case_manager_id}/{managed_case_id}"
+            ),
             "scenarios": [
                 {
                     "name": "Test Scenario",
@@ -160,7 +164,8 @@ model: "GPT_4_1"
 prompt_template: "Test template"
 test_set_title: "Test Suite"
 debug_url_template: "https://debug.example.com/{corpus_key}/{case_manager_id}/{managed_case_id}"
-conversation_url_template: "https://chat.example.com/{corpus_key}/{case_manager_id}/{managed_case_id}"
+conversation_url_template:
+  "https://chat.example.com/{corpus_key}/{case_manager_id}/{managed_case_id}"
 scenarios:
   - name: "Scenario 1"
     situation: "Test situation 1"
@@ -310,7 +315,11 @@ class TestConversationUtilities:
         }
 
         result = format_conversation(conv)
-        expected = "----------\nUser:\nHello\n\n----------\nAssistant:\nHi there!\n\n----------\nUser:\nHow are you?\n"
+        expected = (
+            "----------\nUser:\nHello\n\n"
+            "----------\nAssistant:\nHi there!\n\n"
+            "----------\nUser:\nHow are you?\n"
+        )
         assert result == expected
 
     def test_format_conversation_empty(self):
@@ -362,6 +371,88 @@ class TestConversationUtilities:
         assert is_completed(conv_completed) is True
         assert is_completed(conv_waiting) is False
         assert is_completed(conv_processing) is False
+
+
+@pytest.fixture
+def user_message_endpoint(monkeypatch):
+    case = {"case_manager_id": "cm_123", "managed_case_id": "mc_456"}
+    conversation = {
+        "case_state": "WAITING_FOR_USER_INPUT",
+        "current_conversation_id": "conv_123",
+    }
+    post, sleep = Mock(), Mock()
+    monkeypatch.setattr(
+        "bot_tester.get_case_conversation", Mock(return_value=conversation)
+    )
+    monkeypatch.setattr("bot_tester.requests.post", post)
+    monkeypatch.setattr("bot_tester.time.sleep", sleep)
+
+    def send():
+        return send_user_message(
+            "https://example.com", case, {}, "test_corpus", "Hello"
+        )
+
+    return post, sleep, send
+
+
+def _http_response(status, body):
+    response = requests.Response()
+    response.status_code = status
+    response._content = body
+    return response
+
+
+@pytest.mark.parametrize(
+    "busy_body",
+    [
+        b'{"retryable":true}',
+        b'{"detail":"Case processing is temporarily unavailable."}',
+    ],
+)
+def test_user_message_retries_same_transaction_after_timeout_and_503(
+    user_message_endpoint, busy_body
+):
+    post, sleep, send = user_message_endpoint
+    post.side_effect = [
+        _http_response(504, b""),
+        _http_response(503, busy_body),
+        _http_response(201, b'{"conversation_id":"conv_123"}'),
+    ]
+    assert send() == {"conversation_id": "conv_123"}
+    assert post.call_count == 3
+    assert post.call_args_list == [post.call_args_list[0]] * 3
+    assert post.call_args.kwargs["json"]["transaction_id"]
+    assert sleep.call_count == 2
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        b'{"retryable":false,"detail":"Case processing is temporarily unavailable."}',
+        b'{"retryable":"true"}',
+        b'{"detail":"Service temporarily unavailable"}',
+        b"null",
+        b"Service Unavailable",
+    ],
+)
+def test_user_message_propagates_other_503s(user_message_endpoint, body):
+    post, sleep, send = user_message_endpoint
+    post.return_value = _http_response(503, body)
+    with pytest.raises(requests.HTTPError) as error:
+        send()
+    assert error.value.response is post.return_value
+    post.assert_called_once()
+    sleep.assert_not_called()
+
+
+def test_user_message_stops_after_five_retries(user_message_endpoint):
+    post, sleep, send = user_message_endpoint
+    post.return_value = _http_response(503, b'{"retryable":true}')
+    with pytest.raises(requests.HTTPError) as error:
+        send()
+    assert error.value.response is post.return_value
+    assert post.call_count == 6
+    assert sleep.call_count == 5
 
 
 class TestApiInteractions:
@@ -652,7 +743,7 @@ class TestEdgeCases:
         """Test scenario with invalid language code (should raise ValidationError)"""
         # This should raise a ValidationError since LanaguageCode is a strict enum
         with pytest.raises(ValidationError):
-            scenario = Scenario(
+            Scenario(
                 name="Test",
                 situation="Test situation",
                 scenario_languages=["xx"],  # Non-existent language code
@@ -1851,7 +1942,9 @@ Das Profil des Ratsuchenden ist:
 {{check_instructions}}
 
 Achte auch darauf, dass der Bot in der korrekten Sprache ({{language}}) antwortet.
-Gib als Antwort eine Datenstruktur im JSON Format zurück, die besagt, ob der Bot den Test bestanden hat. Mache diese Aussage mit "OK" (Test bestanden) oder "NOK" (Test nicht bestanden). Gib auch eine kurze Beschreibung, warum der Test bestanden oder nicht bestanden wurde.
+Gib als Antwort eine Datenstruktur im JSON Format zurück, die besagt, ob der Bot den Test
+bestanden hat. Mache diese Aussage mit "OK" (Test bestanden) oder "NOK" (Test nicht bestanden).
+Gib auch eine kurze Beschreibung, warum der Test bestanden oder nicht bestanden wurde.
 
 WICHTIG: Deine Antwort muss eine gültige JSON Struktur sein!
 --------  ENDE PRÜFINSTRUKTIONEN --------
@@ -1877,19 +1970,23 @@ Hier ist das JSON Schema:
         # Sample data that would be used in template rendering
         conversation_text = """----------
 User:
-Hallo, ich bin der poemAI Bot Tester. Ich bin 70 Jahre alt, verheiratet und lebe mit meiner Frau zusammen.
+Hallo, ich bin der poemAI Bot Tester. Ich bin 70 Jahre alt, verheiratet und lebe mit meiner
+Frau zusammen.
 
 ----------
 Assistant:
-Danke. Ich werde dir nun ein paar Fragen stellen und dir staatliche und sonstige Hilfen empfehlen."""
+Danke. Ich werde dir nun ein paar Fragen stellen und dir staatliche und sonstige Hilfen
+empfehlen."""
 
-        situation = """Du bist 70 Jahre alt, verheiratet und lebst mit deiner Frau zusammen. 
-Du hast keine Kinder und keine gesundheitlichen Probleme. 
+        situation = """Du bist 70 Jahre alt, verheiratet und lebst mit deiner Frau zusammen.
+Du hast keine Kinder und keine gesundheitlichen Probleme.
 Du bist pensioniert und erhältst eine kleine AHV-Rente, aber das Geld reicht nicht aus.
 Du möchtest wissen, welche finanzielle Unterstützung dir zur Verfügung steht."""
 
-        check_instructions = """Prüfe, ob der Bot die Situation einer pensionierten Person korrekt erfasst hat.    
-Prüfe, ob der Bot Ergänzungsleistungen zur AHV empfiehlt, da dies die naheliegendste Unterstützung für eine Person in diesem Alter wäre.
+        check_instructions = """Prüfe, ob der Bot die Situation einer pensionierten Person korrekt
+erfasst hat.
+Prüfe, ob der Bot Ergänzungsleistungen zur AHV empfiehlt, da dies die naheliegendste Unterstützung
+für eine Person in diesem Alter wäre.
 Der Bot soll freundlich und respektvoll bleiben."""
 
         test_result_schema = json.dumps(BotTestResult.model_json_schema())
@@ -1931,7 +2028,7 @@ Der Bot soll freundlich und respektvoll bleiben."""
         print(f"✓ Prompt length: {len(rendered_prompt)} characters")
 
     def test_check_prompt_without_template_uses_fallback(self):
-        """Test that when no check_template is provided, fallback uses check_instructions directly"""
+        """Test that the fallback uses check_instructions directly"""
         from jinja2 import Template
 
         # This simulates what happens when cfg.check_template is None

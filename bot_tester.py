@@ -11,27 +11,17 @@ import os
 import time
 import uuid
 import zoneinfo
-from collections import defaultdict
 from concurrent.futures import ThreadPoolExecutor, as_completed
-from datetime import datetime, timezone
-from decimal import Decimal
+from datetime import datetime
 from enum import Enum
 from pathlib import Path
-from types import SimpleNamespace
 from typing import Optional
-from unittest import result
 
 import boto3
 import requests
 import yaml
 from jinja2 import Template
-from poemai_utils.basic_types_utils import (
-    any_to_bool,
-    linebreak,
-    replace_decimal_with_string,
-    replace_floats_with_decimal,
-)
-from poemai_utils.enum_utils import add_enum_attrs, add_enum_repr
+from poemai_utils.enum_utils import add_enum_attrs
 from poemai_utils.openai.ask_lean import AskLean
 from poemai_utils.time_utils import current_time_iso
 from pydantic import BaseModel
@@ -423,7 +413,8 @@ def get_case_conversation(url_base, case):
     retval = r.json()
 
     _logger.info(
-        f"Case state: {retval.get('case_state', 'UNKNOWN')}, Current conversation ID: {retval.get('current_conversation_id', 'N/A')}"
+        f"Case state: {retval.get('case_state', 'UNKNOWN')}, "
+        f"Current conversation ID: {retval.get('current_conversation_id', 'N/A')}"
     )
 
     return retval
@@ -477,6 +468,22 @@ def last_assistant_message(conv):
     return None
 
 
+def _should_retry_user_message(response):
+    if response.status_code != 503:
+        return response.status_code in (429, 504)
+
+    try:
+        body = response.json()
+    except ValueError:
+        return False
+    if not isinstance(body, dict):
+        return False
+    if "retryable" in body:
+        return body["retryable"] is True
+    # The assistant API currently forwards only the case worker's error text.
+    return body.get("detail") == "Case processing is temporarily unavailable."
+
+
 def send_user_message(url_base, case, headers, corpus_key, message):
     """Send a user message to the bot"""
     conv = get_case_conversation(url_base, case)
@@ -496,23 +503,16 @@ def send_user_message(url_base, case, headers, corpus_key, message):
         "managed_case_id": mc,
     }
 
-    num_retries_left = 5
-    grace_status_codes = (429, 504)  # Too Many Requests, Gateway Timeout
-    while True:
+    for retries_left in range(5, -1, -1):
         r = requests.post(url, headers=headers, json=payload)
-        if r.status_code in grace_status_codes:
-            if num_retries_left > 0:
-                _logger.warning(
-                    f"Rate limited, retrying in 2 seconds... ({num_retries_left} retries left)"
-                )
-                time.sleep(2)
-            else:
-                break
-        else:
+        if retries_left == 0 or not _should_retry_user_message(r):
             break
-        num_retries_left -= 1
-        if num_retries_left <= 0:
-            _logger.error("Max retries exceeded for rate limiting")
+        _logger.warning(
+            "User message POST returned HTTP %s, retrying in 2 seconds (%s retries left)",
+            r.status_code,
+            retries_left,
+        )
+        time.sleep(2)
     r.raise_for_status()
     return r.json()
 
@@ -553,7 +553,7 @@ def run_scenario(scn, cfg, ask):
     url_base = make_url_base(cfg.api, cfg.corpus_key)
     test_results = []
     languages = scn.scenario_languages if scn.scenario_languages else ["de"]
-    for language in [LanaguageCode(l) for l in languages]:
+    for language in map(LanaguageCode, languages):
         case_object = None
 
         try:
@@ -705,9 +705,10 @@ def run_scenario(scn, cfg, ask):
                         # Extract content from AskLean response
                         result = response.choices[0].message.content
                     except (TypeError, AttributeError) as e:
-                        # Fallback if Ask class doesn't support response_format parameter or response format differs
+                        # Fall back when JSON mode or the response format is unsupported.
                         _logger.warning(
-                            f"Ask class doesn't support JSON mode or response format differs: {e}, falling back to regular mode"
+                            f"Ask class doesn't support JSON mode or response format differs: "
+                            f"{e}, falling back to regular mode"
                         )
                         response = ask_with_string_prompt(
                             ask, check_prompt, **judge_options
@@ -762,7 +763,10 @@ def run_scenario(scn, cfg, ask):
                     # Case not completed but accept_incomplete_case is True
                     test_result = BotTestResult(
                         test_passed=BotTestResultStatus.OK,
-                        description="Case not completed but accepted as incomplete - no check instructions provided.",
+                        description=(
+                            "Case not completed but accepted as incomplete - "
+                            "no check instructions provided."
+                        ),
                     )
 
                 test_result_record = BotTestResultRecord(
@@ -782,7 +786,8 @@ def run_scenario(scn, cfg, ask):
                 print(f"[{scn.name}] Scenario done.")
         except Exception as e:
             _logger.error(
-                f"Error occurred while processing scenario {scn.name} for language {language.language_name}: {e}"
+                f"Error occurred while processing scenario {scn.name} for language "
+                f"{language.language_name}: {e}"
             )
             test_result = BotTestResult(
                 test_passed=BotTestResultStatus.NOK,
@@ -812,7 +817,8 @@ def run_scenario(scn, cfg, ask):
 
     for tr in test_results:
         _logger.info(
-            f"Test {tr.test_name} - Ergebnis: {tr.test_result.test_passed.value} - Beschreibung: {tr.test_result.description}"
+            f"Test {tr.test_name} - Ergebnis: {tr.test_result.test_passed.value} - "
+            f"Beschreibung: {tr.test_result.description}"
         )
     return test_results
 
@@ -833,7 +839,8 @@ def calc_report_html(test_results_report):
         <meta charset="UTF-8">
         <meta name="viewport" content="width=device-width, initial-scale=1.0">
         <title>Chatbot Test Report</title>
-        <link href="https://cdn.jsdelivr.net/npm/bootstrap@5.3.3/dist/css/bootstrap.min.css" rel="stylesheet">
+        <link href="https://cdn.jsdelivr.net/npm/bootstrap@5.3.3/dist/css/bootstrap.min.css"
+              rel="stylesheet">
         <style>
             .table td, .table th { vertical-align: middle; }
             pre { white-space: pre-wrap; word-break: break-word; }
@@ -842,7 +849,8 @@ def calc_report_html(test_results_report):
     <body>
         <div class="container mt-5">
             <h1 class="mb-4">Chatbot Test Report ({{ test_set_title }})</h1>
-            <p><strong>Test Run Start Time:</strong> {{ test_run_start_time_local_time_swiss_format }}</p>
+            <p><strong>Test Run Start Time:</strong>
+                {{ test_run_start_time_local_time_swiss_format }}</p>
             <table class="table table-bordered table-striped">
                 <thead class="table-light">
                     <tr>
@@ -876,8 +884,9 @@ def calc_report_html(test_results_report):
                         </td>
                          <td>
                             {% if row.conversation_view_url %}
-                                <a href="{{ row.conversation_view_url }}" target="_blank">Conversation</a>
-                            {% endif %}                                
+                                <a href="{{ row.conversation_view_url }}"
+                                   target="_blank">Conversation</a>
+                            {% endif %}
                         </td>
                     </tr>
                     {% endfor %}
@@ -885,7 +894,8 @@ def calc_report_html(test_results_report):
             </table>
         </div>
 
-        <script src="https://cdn.jsdelivr.net/npm/bootstrap@5.3.3/dist/js/bootstrap.bundle.min.js"></script>
+        <script
+            src="https://cdn.jsdelivr.net/npm/bootstrap@5.3.3/dist/js/bootstrap.bundle.min.js"></script>
     </body>
     </html>"""
     tmpl = Template(HTML_TEMPLATE)
@@ -1043,7 +1053,7 @@ def main():
         test_results_report.report_url = public_url
 
     # Save results to JSON file
-    test_results_filename = f"test_results.json"
+    test_results_filename = "test_results.json"
     with open(results_dir / test_results_filename, "w") as f:
         f.write(
             json.dumps(
@@ -1086,7 +1096,8 @@ def main():
     )
 
     _logger.info(
-        f"Test Summary: {passed_tests} passed, {failed_tests} failed, {skipped_tests} skipped, {total_tests} total"
+        f"Test Summary: {passed_tests} passed, {failed_tests} failed, "
+        f"{skipped_tests} skipped, {total_tests} total"
     )
 
     # Exit with non-zero code if any tests failed (for GitHub Actions)
